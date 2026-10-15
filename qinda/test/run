@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds and runs the marker tracker's desktop test (exit status = failures).
+# Fetches the same AprilTag release the client build uses.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+build=${MARKER_TEST_BUILD:-$root/build-marker-test}
+apriltag=$build/apriltag-3.4.3
+mkdir -p "$build"
+if [ ! -d "$apriltag" ]; then
+	curl -sSL -o "$build/apriltag.tar.gz" https://github.com/AprilRobotics/apriltag/archive/refs/tags/v3.4.3.tar.gz
+	echo "a5f890a1406469fde4dabf92042072cac68b38db9b4aaf78316aca7c5fc2c9d8  $build/apriltag.tar.gz" | sha256sum -c --quiet
+	tar -xzf "$build/apriltag.tar.gz" -C "$build"
+fi
+if [ ! -f "$build/libapriltag.a" ]; then
+	(cd "$build" && for f in "$apriltag"/apriltag.c "$apriltag"/apriltag_quad_thresh.c "$apriltag"/tag25h9.c "$apriltag"/common/*.c; do
+		cc -O2 -w -I"$apriltag" -c "$f" -o "$(basename "$f").o"
+	done && ar rcs libapriltag.a ./*.o && rm -f ./*.o)
+fi
+c++ -std=c++20 -O2 -Wall -Wextra -I"$apriltag" -o "$build/marker_test" \
+	"$here/marker_test.cpp" "$root/client/qinda/marker_core.cpp" "$build/libapriltag.a" -lm -lpthread
+exec "$build/marker_test"
