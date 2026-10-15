@@ -82,6 +82,26 @@ if(ANDROID)
         )
     target_sources(wivrn PRIVATE ${PLATFORM_SOURCE})
 
+    # QindaXR: pen tilt and twist from printed markers seen by a passthrough
+    # camera (android/marker_tracker.cpp, qinda/marker_core.cpp).
+    FetchContent_Declare(apriltag
+        URL https://github.com/AprilRobotics/apriltag/archive/refs/tags/v3.4.3.tar.gz
+        URL_HASH SHA256=a5f890a1406469fde4dabf92042072cac68b38db9b4aaf78316aca7c5fc2c9d8
+        SOURCE_SUBDIR no-cmake-build)
+    FetchContent_MakeAvailable(apriltag)
+    file(GLOB APRILTAG_COMMON ${apriltag_SOURCE_DIR}/common/*.c)
+    add_library(qinda_apriltag STATIC
+        ${apriltag_SOURCE_DIR}/apriltag.c
+        ${apriltag_SOURCE_DIR}/apriltag_quad_thresh.c
+        ${apriltag_SOURCE_DIR}/tag25h9.c
+        ${APRILTAG_COMMON})
+    target_include_directories(qinda_apriltag PUBLIC ${apriltag_SOURCE_DIR})
+    set_target_properties(qinda_apriltag PROPERTIES POSITION_INDEPENDENT_CODE ON C_STANDARD 99)
+    target_compile_options(qinda_apriltag PRIVATE -w -O3)
+    target_sources(wivrn PRIVATE qinda/marker_core.cpp)
+    find_library(CAMERA_LIBRARY NAMES camera2ndk REQUIRED)
+    target_link_libraries(wivrn qinda_apriltag ${CAMERA_LIBRARY})
+
     if (WIVRN_ADDRESS_SANITIZER)
         file(MAKE_DIRECTORY
             ${RESOURCES_DIRECTORIES}/lib/${CMAKE_ANDROID_ARCH_ABI}

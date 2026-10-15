@@ -25,6 +25,9 @@
     </queries>
 
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- QindaXR: the passthrough cameras see the pen and tablet markers. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="horizonos.permission.HEADSET_CAMERA" />
 
     <!-- Allow network access -->
     <uses-permission android:name="android.permission.INTERNET" />

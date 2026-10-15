@@ -46,6 +46,10 @@
 #include <vulkan/vulkan_raii.hpp>
 
 #include "wivrn_config.h"
+
+#ifdef __ANDROID__
+#include "android/marker_tracker.h"
+#endif
 #if WIVRN_FEATURE_RENDERDOC
 #include "vk/renderdoc.h"
 #endif
@@ -387,6 +391,19 @@ std::shared_ptr<scenes::stream> scenes::stream::create(std::unique_ptr<wivrn_ses
 
 	self->network_thread = utils::named_thread("network_thread", &stream::process_packets, self.get());
 
+#ifdef __ANDROID__
+	// QindaXR: pen tilt and twist from printed markers, sent to the server's
+	// machine.
+	try
+	{
+		self->marker_tracker = std::make_unique<qinda::marker_tracker>(self->network_session->address);
+	}
+	catch (std::exception & e)
+	{
+		spdlog::warn("qinda markers: not started: {}", e.what());
+	}
+#endif
+
 	self->command_buffer = std::move(self->device.allocateCommandBuffers({
 	        .commandPool = *self->commandpool,
 	        .level = vk::CommandBufferLevel::ePrimary,
@@ -595,6 +612,9 @@ void scenes::stream::on_unfocused()
 
 scenes::stream::~stream()
 {
+#ifdef __ANDROID__
+	marker_tracker.reset();
+#endif
 	exit();
 
 	if (tracking_thread && tracking_thread->joinable())

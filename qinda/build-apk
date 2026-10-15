@@ -6,7 +6,7 @@
 # dev-util/android-sdk-cmdline-tools; NDK 29.0.14206865, CMake 3.31.5,
 # platform 34), dev-java/gradle-bin, media-libs/ktx-software, JDK 21.
 # The signing key and its password stay in ~/.config/qindaxr/wivrn-signing.
-# Output: build/outputs/apk/release/wivrn-qinda-release.apk
+# Output: build/outputs/apk/release/<checkout name>-release.apk
 set -eu
 cd "$(dirname "$0")/.."
 signing="${QINDAXR_SIGNING_DIR:-$HOME/.config/qindaxr/wivrn-signing}"
@@ -18,6 +18,4 @@ export ORG_GRADLE_PROJECT_signingKeyPassword
 version="26.9-qinda.$(git rev-list --count upstream-26.9..HEAD 2>/dev/null || echo 0)"
 gradle --no-daemon --console=plain assembleRelease \
     -Psuffix=.qinda -Pwivrn_app_name="WiVRn Qinda" -Pwivrn_version="$version" "$@"
-apk=$(ls build/outputs/apk/release/*.apk | head -1)
-cp "$apk" build/outputs/apk/release/wivrn-qinda-release.apk
-echo "built build/outputs/apk/release/wivrn-qinda-release.apk ($version)"
+echo "built $(ls build/outputs/apk/release/*.apk | head -1) ($version)"

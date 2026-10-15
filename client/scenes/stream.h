@@ -40,6 +40,16 @@
 
 namespace scenes
 {
+#ifdef __ANDROID__
+} // namespace scenes
+namespace qinda
+{
+class marker_tracker;
+}
+namespace scenes
+{
+#endif
+
 class stream : public scene_impl<stream>, public std::enable_shared_from_this<stream>
 {
 public:
@@ -75,6 +85,10 @@ private:
 	std::array<std::shared_ptr<wivrn::shard_accumulator::blit_handle>, decoder_count> common_frame(XrTime display_time);
 
 	std::unique_ptr<wivrn_session> network_session;
+#ifdef __ANDROID__
+	// QindaXR: the pen's tilt and twist from printed markers.
+	std::unique_ptr<qinda::marker_tracker> marker_tracker;
+#endif
 	std::thread network_thread;
 	thread_safe<to_headset::tracking_control> tracking_control{};
 	std::array<std::atomic<interaction_profile>, 3> interaction_profiles; // left hand, right hand, gamepad
