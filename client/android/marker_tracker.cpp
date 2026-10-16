@@ -120,12 +120,19 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 			         destination_length);
 	}
 
+	// Logged when it changes (the camera is retried every 5 s while the
+	// headset is off) and again every minute of the same complaint.
 	void fail(const std::string & why)
 	{
-		spdlog::warn("qinda markers: {}", why);
 		std::lock_guard lock(mutex);
+		if (why != error || ++repeats % 12 == 0)
+			spdlog::warn("qinda markers: {}", why);
+		if (why != error)
+			repeats = 0;
 		error = why;
 	}
+	int repeats = 0;
+	std::string described_camera; // choose_camera() logs each camera once
 
 	// Picks a camera with intrinsics and a YUV stream near 1280x960, and the
 	// intrinsics scaled to that stream (Android crops the sensor's active
@@ -171,9 +178,11 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 				if (!width || std::abs(w * h - wanted_width * wanted_height) < std::abs(width * height - wanted_width * wanted_height))
 					width = w, height = h;
 			}
-			spdlog::info("qinda markers: camera {}: intrinsics {}, array {}, yuv {}x{}, distortion {}, pose x {}", id,
-			             has_intrinsics, has_array, width, height, has_distortion,
-			             has_translation ? translation.data.f[0] : 0.0f);
+			const bool describe = described_camera != id;
+			if (describe)
+				spdlog::info("qinda markers: camera {}: intrinsics {}, array {}, yuv {}x{}, distortion {}, pose x {}", id,
+				             has_intrinsics, has_array, width, height, has_distortion,
+				             has_translation ? translation.data.f[0] : 0.0f);
 			if (!has_intrinsics || !has_array || !width)
 			{
 				ACameraMetadata_free(chars);
@@ -202,8 +211,9 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 				k.p2 = distortion.data.f[4];
 			}
 			camera_id = id;
-			spdlog::info("qinda markers: using camera {} at {}x{}: f {:.1f},{:.1f} c {:.1f},{:.1f} k {:.4f},{:.4f},{:.4f}", id,
-			             width, height, k.fx, k.fy, k.cx, k.cy, k.k1, k.k2, k.k3);
+			if (describe)
+				spdlog::info("qinda markers: using camera {} at {}x{}: f {:.1f},{:.1f} c {:.1f},{:.1f} k {:.4f},{:.4f},{:.4f}", id,
+				             width, height, k.fx, k.fy, k.cx, k.cy, k.k1, k.k2, k.k3);
 
 			ACameraMetadata_const_entry rotation{}, reference{}, clock{};
 			has_lens_pose = has_translation &&
@@ -219,10 +229,12 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 			                                   : -1;
 			timestamps_boottime = ACameraMetadata_getConstEntry(chars, ACAMERA_SENSOR_INFO_TIMESTAMP_SOURCE, &clock) == ACAMERA_OK && clock.count &&
 			                      clock.data.u8[0] == ACAMERA_SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME;
-			spdlog::info("qinda markers: camera {} in the head: pose {}, at {:.4f},{:.4f},{:.4f} m, rotation {:.4f},{:.4f},{:.4f},{:.4f} (reference {}), timestamps on {}",
-			             id, has_lens_pose, lens_position.x, lens_position.y, lens_position.z,
-			             lens_rotation.w, lens_rotation.x, lens_rotation.y, lens_rotation.z, pose_reference,
-			             timestamps_boottime ? "boottime" : "monotonic");
+			if (describe)
+				spdlog::info("qinda markers: camera {} in the head: pose {}, at {:.4f},{:.4f},{:.4f} m, rotation {:.4f},{:.4f},{:.4f},{:.4f} (reference {}), timestamps on {}",
+				             id, has_lens_pose, lens_position.x, lens_position.y, lens_position.z,
+				             lens_rotation.w, lens_rotation.x, lens_rotation.y, lens_rotation.z, pose_reference,
+				             timestamps_boottime ? "boottime" : "monotonic");
+			described_camera = id;
 			ACameraMetadata_free(chars);
 			return true;
 		}
