@@ -427,9 +427,10 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 				moved_deg = std::min(angle, 360.0 - angle);
 			}
 		}
-		// The solver's camera frame (x right, y down, z forward) to the lens
-		// pose's (x right, y up, z backward).
-		static const glm::quat flip(0, 1, 0, 0);
+		// Android's lens rotation takes the solver's camera frame (x right, y
+		// down, z forward) straight to the head's (x right, y up, z backward):
+		// on the Quest 3S it is a half-turn about x with a 6 degree pitch. (A
+		// further half-turn put the first sighting above and behind the head.)
 		std::string strips;
 		for (int side = 0; side < 2; ++side)
 		{
@@ -442,8 +443,8 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 					m[c][r] = float(s->r[r * 3 + c]);
 			const glm::quat q_camera = glm::quat_cast(m);
 			const glm::vec3 p_camera(s->t[0] / 1000.0, s->t[1] / 1000.0, s->t[2] / 1000.0);
-			const glm::quat q = glm::normalize(motion_q * lens_rotation * flip * q_camera);
-			const glm::vec3 p = (motion_p + motion_q * (lens_position + lens_rotation * (flip * p_camera))) * 100.0f; // cm
+			const glm::quat q = glm::normalize(motion_q * lens_rotation * q_camera);
+			const glm::vec3 p = (motion_p + motion_q * (lens_position + lens_rotation * p_camera)) * 100.0f; // cm
 			strips += std::string(strips.empty() ? "" : ",") + "{\"i\":" + std::to_string(side) +
 			          ",\"q\":[" + json_number(q.w, 6) + "," + json_number(q.x, 6) + "," + json_number(q.y, 6) + "," + json_number(q.z, 6) +
 			          "],\"p\":[" + json_number(p.x, 2) + "," + json_number(p.y, 2) + "," + json_number(p.z, 2) +
