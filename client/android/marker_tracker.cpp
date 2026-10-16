@@ -459,6 +459,14 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 		// down, z forward) straight to the head's (x right, y up, z backward):
 		// on the Quest 3S it is a half-turn about x with a 6 degree pitch. (A
 		// further half-turn put the first sighting above and behind the head.)
+		// A camera-frame point (mm) in the head's frame now (cm).
+		const auto to_head = [&](const markers::vec3 & point) {
+			const glm::vec3 p_camera(point[0] / 1000.0, point[1] / 1000.0, point[2] / 1000.0);
+			return (motion_p + motion_q * (lens_position + lens_rotation * p_camera)) * 100.0f;
+		};
+		const auto json_vec = [](const glm::vec3 & v) {
+			return "[" + json_number(v.x, 2) + "," + json_number(v.y, 2) + "," + json_number(v.z, 2) + "]";
+		};
 		std::string strips;
 		for (int side = 0; side < 2; ++side)
 		{
@@ -469,14 +477,40 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 			for (int r = 0; r < 3; ++r)
 				for (int c = 0; c < 3; ++c)
 					m[c][r] = float(s->r[r * 3 + c]);
-			const glm::quat q_camera = glm::quat_cast(m);
-			const glm::vec3 p_camera(s->t[0] / 1000.0, s->t[1] / 1000.0, s->t[2] / 1000.0);
-			const glm::quat q = glm::normalize(motion_q * lens_rotation * q_camera);
-			const glm::vec3 p = (motion_p + motion_q * (lens_position + lens_rotation * p_camera)) * 100.0f; // cm
+			const glm::quat q = glm::normalize(motion_q * lens_rotation * glm::quat_cast(m));
+			const glm::vec3 p = to_head(s->t);
+			// The strip's tag centres too (lower id first): a small, nearly
+			// flat pair of tags leaves the solved rotation with a two-fold
+			// ambiguity at arm's length, while the centres are solid, so
+			// QindaXR lays the tablet's plane through the four of them.
+			std::array<markers::vec3, 2> centres{};
+			std::array<int, 2> corners{};
+			const int first_id = side == 0 ? markers::left_strip_ids[0] : markers::right_strip_ids[0];
+			for (const markers::model_point & mp: markers::strip_model(side))
+			{
+				const int i = mp.id - first_id;
+				if (i < 0 || i > 1)
+					continue;
+				for (int axis = 0; axis < 3; ++axis)
+					centres[i][axis] += mp.point[axis];
+				++corners[i];
+			}
+			std::string tag_centres;
+			for (int i = 0; i < 2; ++i)
+			{
+				markers::vec3 c = centres[i];
+				for (int axis = 0; axis < 3; ++axis)
+					c[axis] = corners[i] ? c[axis] / corners[i] : 0;
+				// Into the camera frame with the strip's pose.
+				markers::vec3 in_camera{};
+				for (int row = 0; row < 3; ++row)
+					in_camera[row] = s->r[row * 3] * c[0] + s->r[row * 3 + 1] * c[1] + s->r[row * 3 + 2] * c[2] + s->t[row];
+				tag_centres += std::string(i ? "," : "") + json_vec(to_head(in_camera));
+			}
 			strips += std::string(strips.empty() ? "" : ",") + "{\"i\":" + std::to_string(side) +
 			          ",\"q\":[" + json_number(q.w, 6) + "," + json_number(q.x, 6) + "," + json_number(q.y, 6) + "," + json_number(q.z, 6) +
-			          "],\"p\":[" + json_number(p.x, 2) + "," + json_number(p.y, 2) + "," + json_number(p.z, 2) +
-			          "],\"err\":" + json_number(s->error_px, 2) + ",\"tags\":" + std::to_string(s->tags) + "}";
+			          "],\"p\":" + json_vec(p) + ",\"c\":[" + tag_centres + "],\"err\":" + json_number(s->error_px, 2) +
+			          ",\"tags\":" + std::to_string(s->tags) + "}";
 		}
 		send("{\"t\":\"board\",\"seq\":" + std::to_string(++sequence) + ",\"age\":" + json_number(age_ns / 1e6, 0) +
 		     ",\"moved\":" + json_number(moved_deg, 2) + ",\"strips\":[" + strips + "]}");
