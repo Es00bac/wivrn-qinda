@@ -12,8 +12,9 @@
 //    (ids 10-14). Cube frame: origin at its centre, z up the pen (away from
 //    the tip); side tags print upright with their bottom towards the tip.
 // Only the cube's rotation relative to a strip seen in the same image is
-// needed for tilt and twist, so the camera's pose in the world, its timing
-// and the headset's tracking never enter.
+// needed for tilt and twist, so nothing here depends on the camera's pose
+// in the world, its timing or the headset's tracking; marker_tracker.cpp
+// adds those to place the strips (and so the canvas) in the world.
 #pragma once
 
 #include <array>

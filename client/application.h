@@ -307,6 +307,12 @@ public:
 		return instance().spaces[size_t(s)];
 	}
 
+	// The runtime's clock now, for locating spaces at a measured moment.
+	static XrTime now()
+	{
+		return instance().xr_instance.now();
+	}
+
 	static wifi_lock & get_wifi_lock()
 	{
 		return *instance().wifi;

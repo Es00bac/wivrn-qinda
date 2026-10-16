@@ -2,6 +2,7 @@
 #include "marker_tracker.h"
 
 #include "android/permissions.h"
+#include "application.h"
 #include "qinda/marker_core.h"
 
 #include <camera/NdkCameraCaptureSession.h>
@@ -17,6 +18,9 @@
 #include <unistd.h>
 
 #include <spdlog/spdlog.h>
+
+#include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -88,6 +92,13 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 	AImageReader * reader = nullptr;
 	std::string camera_id;
 	markers::intrinsics k;
+	// The camera's pose in the head's frame (x right, y up, z backward, like
+	// OpenXR's view space; Meta's samples compose it with the head pose), so
+	// what it sees can be placed in the world.
+	bool has_lens_pose = false;
+	glm::vec3 lens_position{};
+	glm::quat lens_rotation{1, 0, 0, 0};
+	bool timestamps_boottime = false; // frame timestamps on CLOCK_BOOTTIME, else CLOCK_MONOTONIC
 
 	// Only the image callback touches these.
 	markers::tracker tracker;
@@ -192,6 +203,25 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 			camera_id = id;
 			spdlog::info("qinda markers: using camera {} at {}x{}: f {:.1f},{:.1f} c {:.1f},{:.1f} k {:.4f},{:.4f},{:.4f}", id,
 			             width, height, k.fx, k.fy, k.cx, k.cy, k.k1, k.k2, k.k3);
+
+			ACameraMetadata_const_entry rotation{}, reference{}, clock{};
+			has_lens_pose = has_translation &&
+			                ACameraMetadata_getConstEntry(chars, ACAMERA_LENS_POSE_ROTATION, &rotation) == ACAMERA_OK && rotation.count >= 4;
+			if (has_lens_pose)
+			{
+				// Android stores the quaternion as x, y, z, w.
+				lens_rotation = glm::normalize(glm::quat(rotation.data.f[3], rotation.data.f[0], rotation.data.f[1], rotation.data.f[2]));
+				lens_position = glm::vec3(translation.data.f[0], translation.data.f[1], translation.data.f[2]);
+			}
+			const int pose_reference = ACameraMetadata_getConstEntry(chars, ACAMERA_LENS_POSE_REFERENCE, &reference) == ACAMERA_OK && reference.count
+			                                   ? reference.data.u8[0]
+			                                   : -1;
+			timestamps_boottime = ACameraMetadata_getConstEntry(chars, ACAMERA_SENSOR_INFO_TIMESTAMP_SOURCE, &clock) == ACAMERA_OK && clock.count &&
+			                      clock.data.u8[0] == ACAMERA_SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME;
+			spdlog::info("qinda markers: camera {} in the head: pose {}, at {:.4f},{:.4f},{:.4f} m, rotation {:.4f},{:.4f},{:.4f},{:.4f} (reference {}), timestamps on {}",
+			             id, has_lens_pose, lens_position.x, lens_position.y, lens_position.z,
+			             lens_rotation.w, lens_rotation.x, lens_rotation.y, lens_rotation.z, pose_reference,
+			             timestamps_boottime ? "boottime" : "monotonic");
 			ACameraMetadata_free(chars);
 			return true;
 		}
@@ -308,10 +338,14 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 		AImage_getPlaneRowStride(image, 0, &stride);
 		AImage_getWidth(image, &width);
 		AImage_getHeight(image, &height);
+		int64_t frame_ns = 0;
+		AImage_getTimestamp(image, &frame_ns);
 		const auto start = steady::now();
 		const markers::observation o = tracker.process(luma, width, height, stride, k);
 		const double ms = std::chrono::duration<double, std::milli>(steady::now() - start).count();
 		AImage_delete(image);
+		if (o.strip[0] || o.strip[1])
+			send_board(o, frame_ns);
 
 		++frames;
 		detect_ms += ms;
@@ -360,6 +394,63 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 			frames = cube_frames = board_frames = pen_frames = 0;
 			detect_ms = smallest_px = 0;
 		}
+	}
+
+	// The strips' poses in the head's frame as it is now, for QindaXR to lay
+	// the canvas on the tablet. The head may have turned since the exposure,
+	// so the pose is carried from the head's place at the exposure to its
+	// place now (the runtime locates the view at both times); "moved" says
+	// how far it turned, for QindaXR to prefer steady sightings.
+	void send_board(const markers::observation & o, int64_t frame_ns)
+	{
+		if (!has_lens_pose)
+			return;
+		timespec ts{};
+		clock_gettime(timestamps_boottime ? CLOCK_BOOTTIME : CLOCK_MONOTONIC, &ts);
+		const int64_t age_ns = (int64_t(ts.tv_sec) * 1'000'000'000 + ts.tv_nsec) - frame_ns;
+		glm::quat motion_q(1, 0, 0, 0);
+		glm::vec3 motion_p(0);
+		double moved_deg = -1;
+		if (age_ns >= 0 && age_ns < 500'000'000)
+		{
+			const XrTime now = application::now();
+			const XrSpace view = application::space(xr::spaces::view);
+			const XrSpace world = application::space(xr::spaces::world);
+			const auto head_now = application::locate_controller(view, world, now);
+			const auto head_then = application::locate_controller(view, world, now - age_ns);
+			if (head_now && head_then)
+			{
+				const glm::quat inverse_now = glm::conjugate(head_now->second);
+				motion_q = glm::normalize(inverse_now * head_then->second);
+				motion_p = inverse_now * (head_then->first - head_now->first);
+				const double angle = glm::degrees(double(glm::angle(motion_q)));
+				moved_deg = std::min(angle, 360.0 - angle);
+			}
+		}
+		// The solver's camera frame (x right, y down, z forward) to the lens
+		// pose's (x right, y up, z backward).
+		static const glm::quat flip(0, 1, 0, 0);
+		std::string strips;
+		for (int side = 0; side < 2; ++side)
+		{
+			const auto & s = o.strip[side];
+			if (!s)
+				continue;
+			glm::mat3 m;
+			for (int r = 0; r < 3; ++r)
+				for (int c = 0; c < 3; ++c)
+					m[c][r] = float(s->r[r * 3 + c]);
+			const glm::quat q_camera = glm::quat_cast(m);
+			const glm::vec3 p_camera(s->t[0] / 1000.0, s->t[1] / 1000.0, s->t[2] / 1000.0);
+			const glm::quat q = glm::normalize(motion_q * lens_rotation * flip * q_camera);
+			const glm::vec3 p = (motion_p + motion_q * (lens_position + lens_rotation * (flip * p_camera))) * 100.0f; // cm
+			strips += std::string(strips.empty() ? "" : ",") + "{\"i\":" + std::to_string(side) +
+			          ",\"q\":[" + json_number(q.w, 6) + "," + json_number(q.x, 6) + "," + json_number(q.y, 6) + "," + json_number(q.z, 6) +
+			          "],\"p\":[" + json_number(p.x, 2) + "," + json_number(p.y, 2) + "," + json_number(p.z, 2) +
+			          "],\"err\":" + json_number(s->error_px, 2) + ",\"tags\":" + std::to_string(s->tags) + "}";
+		}
+		send("{\"t\":\"board\",\"seq\":" + std::to_string(++sequence) + ",\"age\":" + json_number(age_ns / 1e6, 0) +
+		     ",\"moved\":" + json_number(moved_deg, 2) + ",\"strips\":[" + strips + "]}");
 	}
 
 	// Opens the camera once permitted and reopens it after it is lost.
