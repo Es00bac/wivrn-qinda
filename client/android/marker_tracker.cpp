@@ -220,8 +220,12 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 			                ACameraMetadata_getConstEntry(chars, ACAMERA_LENS_POSE_ROTATION, &rotation) == ACAMERA_OK && rotation.count >= 4;
 			if (has_lens_pose)
 			{
-				// Android stores the quaternion as x, y, z, w.
-				lens_rotation = glm::normalize(glm::quat(rotation.data.f[3], rotation.data.f[0], rotation.data.f[1], rotation.data.f[2]));
+				// Android stores the quaternion as x, y, z, w, and defines it as
+				// the rotation from the device's (head's) frame to the camera's;
+				// the inverse takes camera vectors to the head. (Applied the
+				// other way, a flat tablet read about twice the camera's 6
+				// degree pitch from level.)
+				lens_rotation = glm::conjugate(glm::normalize(glm::quat(rotation.data.f[3], rotation.data.f[0], rotation.data.f[1], rotation.data.f[2])));
 				lens_position = glm::vec3(translation.data.f[0], translation.data.f[1], translation.data.f[2]);
 			}
 			const int pose_reference = ACameraMetadata_getConstEntry(chars, ACAMERA_LENS_POSE_REFERENCE, &reference) == ACAMERA_OK && reference.count
