@@ -90,6 +90,7 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 	ACaptureRequest * request = nullptr;
 	ACameraCaptureSession * session = nullptr;
 	AImageReader * reader = nullptr;
+	int reader_width = 0, reader_height = 0;
 	std::string camera_id;
 	markers::intrinsics k;
 	// The camera's pose in the head's frame (x right, y up, z backward, like
@@ -235,13 +236,23 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 			manager = ACameraManager_create();
 		if (!choose_camera())
 			return false;
-		if (AImageReader_new(k.width, k.height, AIMAGE_FORMAT_YUV_420_888, 3, &reader) != AMEDIA_OK)
+		// One reader for the tracker's life: deleting it waits for a callback
+		// in flight, which must not hold up reopening the camera.
+		if (reader && (reader_width != k.width || reader_height != k.height))
+			release_reader();
+		if (!reader)
 		{
-			fail("no image reader");
-			return false;
+			if (AImageReader_new(k.width, k.height, AIMAGE_FORMAT_YUV_420_888, 3, &reader) != AMEDIA_OK)
+			{
+				reader = nullptr;
+				fail("no image reader");
+				return false;
+			}
+			reader_width = k.width;
+			reader_height = k.height;
+			image_listener = {this, [](void * context, AImageReader * r) { static_cast<impl *>(context)->on_image(r); }};
+			AImageReader_setImageListener(reader, &image_listener);
 		}
-		image_listener = {this, [](void * context, AImageReader * r) { static_cast<impl *>(context)->on_image(r); }};
-		AImageReader_setImageListener(reader, &image_listener);
 		ANativeWindow * window = nullptr;
 		AImageReader_getWindow(reader, &window);
 
@@ -305,14 +316,18 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 			ACaptureSessionOutputContainer_free(outputs), outputs = nullptr;
 		if (device)
 			ACameraDevice_close(device), device = nullptr;
-		if (reader)
-		{
-			AImageReader_setImageListener(reader, nullptr);
-			AImageReader_delete(reader);
-			reader = nullptr;
-		}
 		std::lock_guard lock(mutex);
 		running = false;
+	}
+
+	// Only when the tracker ends or the stream's size changes (see open_camera).
+	void release_reader()
+	{
+		if (!reader)
+			return;
+		AImageReader_setImageListener(reader, nullptr);
+		AImageReader_delete(reader);
+		reader = nullptr;
 	}
 
 	// The camera went away (another app took it, the headset slept): the
@@ -330,6 +345,16 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 		AImage * image = nullptr;
 		if (AImageReader_acquireLatestImage(r, &image) != AMEDIA_OK || !image)
 			return;
+		{
+			// Between a lost camera and its reopening (or at the end), frames
+			// are only drained, so the reader's queue stays free.
+			std::lock_guard lock(mutex);
+			if (!running || stopping)
+			{
+				AImage_delete(image);
+				return;
+			}
+		}
 		last_frame_ms = now_ms();
 		uint8_t * luma = nullptr;
 		int length = 0;
@@ -403,7 +428,10 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 	// how far it turned, for QindaXR to prefer steady sightings.
 	void send_board(const markers::observation & o, int64_t frame_ns)
 	{
-		if (!has_lens_pose)
+		// Without a visible session the head's place is unknown, and the
+		// runtime is not asked anything from this thread (a call could wait
+		// for the session to resume, and the camera's reopening with it).
+		if (!has_lens_pose || !application::is_visible())
 			return;
 		timespec ts{};
 		clock_gettime(timestamps_boottime ? CLOCK_BOOTTIME : CLOCK_MONOTONIC, &ts);
@@ -490,6 +518,7 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 		}
 		lock.unlock();
 		close_camera();
+		release_reader();
 		if (manager)
 			ACameraManager_delete(manager), manager = nullptr;
 	}
