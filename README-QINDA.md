@@ -14,7 +14,13 @@ builds); the network protocol is unchanged, so it pairs with the stock
 - `client/android/marker_tracker.*`: Passthrough Camera API capture
   (`horizonos.permission.HEADSET_CAMERA`), about 1280x960 YUV at 30 fps,
   intrinsics scaled to the stream, results to QindaXR as JSON lines on UDP
-  9761 of the WiVRn server's address. Started by the stream scene.
+  9761 of the WiVRn server's address: the pen cube's rotation in the tablet
+  frame (`pen`), each tablet strip's pose in the head's frame as it is now
+  (`board`: the lens pose from the camera characteristics, and the head's
+  motion since the exposure from the runtime, so QindaXR can lay the canvas
+  on the tablet), and `stats`. Started by the stream scene. Horizon OS takes
+  the camera away without a callback when the app leaves the foreground
+  (headset off, Quest menu), so a camera quiet for 3 s is reopened.
 - `client/CMakeLists.txt`: fetches AprilTag 3.4.3 (BSD-2) like WiVRn's
   other dependencies.
 - `AndroidManifest.xml`: the camera permissions.
