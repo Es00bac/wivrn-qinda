@@ -44,6 +44,15 @@ constexpr const char * camera_permission = "android.permission.CAMERA";
 constexpr const char * preferred_cameras[] = {"50", "51"};
 constexpr int wanted_width = 1280;
 constexpr int wanted_height = 960;
+// A camera that has delivered nothing for this long is gone: Horizon OS takes
+// the camera away without a word when the headset comes off or the app
+// leaves the foreground, and no device callback follows.
+constexpr int64_t quiet_ms = 3000;
+
+int64_t now_ms()
+{
+	return std::chrono::duration_cast<std::chrono::milliseconds>(steady::now().time_since_epoch()).count();
+}
 
 std::string json_number(double v, int decimals)
 {
@@ -65,6 +74,7 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 	bool stopping = false;
 	bool permitted = false;
 	bool running = false; // a capture session is up
+	std::atomic<int64_t> last_frame_ms = 0; // the supervisor reopens a quiet camera
 	std::string error;
 	std::thread supervisor;
 
@@ -238,6 +248,7 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 			return false;
 		}
 		spdlog::info("qinda markers: capturing from camera {}", camera_id);
+		last_frame_ms = now_ms();
 		std::lock_guard lock(mutex);
 		error.clear();
 		running = true;
@@ -289,6 +300,7 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 		AImage * image = nullptr;
 		if (AImageReader_acquireLatestImage(r, &image) != AMEDIA_OK || !image)
 			return;
+		last_frame_ms = now_ms();
 		uint8_t * luma = nullptr;
 		int length = 0;
 		int32_t stride = 0, width = 0, height = 0;
@@ -374,7 +386,15 @@ struct marker_tracker::impl : std::enable_shared_from_this<impl>
 					continue;
 				}
 			}
-			wake.wait(lock, [this] { return stopping || (permitted && !running); });
+			// Once a second, make sure the camera is still delivering.
+			wake.wait_for(lock, std::chrono::seconds(1), [this] { return stopping || (permitted && !running); });
+			if (running && !stopping && now_ms() - last_frame_ms > quiet_ms)
+			{
+				lock.unlock();
+				fail("no frames for " + std::to_string(quiet_ms / 1000) + " s, reopening the camera");
+				lock.lock();
+				running = false;
+			}
 		}
 		lock.unlock();
 		close_camera();
